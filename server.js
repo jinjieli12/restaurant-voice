@@ -191,6 +191,16 @@ app.post('/api/chat', (req, res) => {
   const suggestions = [];
   const reply = (text) => res.json({ reply: text, cart, totals: cartTotals(cart), suggestions });
 
+  // Helper: extract ice preference from text
+  function extractIceNote(text) {
+    const t = ' ' + String(text || '') + ' ';
+    if (/\blight\s+ice\b/.test(t)) return 'Light ice';
+    if (/\bextra\s+ice\b/.test(t)) return 'Extra ice';
+    if (/\b(no|without|hold|minus)\s+ice\b/.test(t)) return 'No ice';
+    if (/\bregular\s+ice\b/.test(t)) return ''; // regular = no note
+    return '';
+  }
+
   // Greetings
   {
     const greetRe =
@@ -364,7 +374,7 @@ app.post('/api/chat', (req, res) => {
   if (/^(keep shopping|continue shopping)$/.test(low)) { suggestions.push('Show menu','What’s in my cart?'); return reply('Okay, keep shopping. Let me know when you’re ready to checkout.'); }
   if (/^(start a new order|new order|reset order)$/.test(low)) { req.session.cart=[]; req.session.order={}; suggestions.push('Show menu','Recommend'); return reply('Started a new order. Your cart is empty.'); }
 
-  // Order with modifiers (no lettuce / add bacon)
+  // Order with modifiers (remove/add)
   const NUMBER_WORDS = { one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10,a:1,an:1 };
   const parseQty = (w)=> w ? (/^\d+$/.test(w) ? Math.max(1,parseInt(w,10)) : NUMBER_WORDS[w]||null) : null;
   function extractOrder(text){
@@ -383,27 +393,37 @@ app.post('/api/chat', (req, res) => {
   if (parsed && parsed.nameText) {
     const item = findBestMenuMatch(parsed.nameText);
     if (item) {
-      const opts = { removed: (item.allowRemovals===false)?[]:parsed.removed, notes:'', extras: parsed.extras };
-      const line = addToCart(cart, item, Math.max(1, parsed.qty||1), opts);
+      const iceNote = item.category === 'Drinks' ? extractIceNote(low) : '';
+      const opts = {
+        removed: (item.allowRemovals === false) ? [] : parsed.removed,
+        notes: iceNote,
+        extras: parsed.extras
+      };
+      const line = addToCart(cart, item, Math.max(1, parsed.qty || 1), opts);
       try { req.session.lastAddedLineId = line?.lineId; } catch {}
       const t = cartTotals(cart);
-      suggestions.push('Checkout','What’s in my cart?');
-      return reply(`Added ${Math.max(1, parsed.qty||1)} × ${item.name}${opts.removed.length?` (no ${opts.removed.join(', ')})`:''}${opts.extras.length?` + extras: ${opts.extras.join(', ')}`:''}. Subtotal $${t.subtotal} · Tax (${Math.round(TAX_RATE*100)}%) $${t.tax} · Total $${t.total}.`);
+      const noteText = opts.notes ? ` — note: ${opts.notes}` : '';
+      suggestions.push('Checkout', 'What’s in my cart?');
+      return reply(`Added ${Math.max(1, parsed.qty || 1)} × ${item.name}${opts.removed.length?` (no ${opts.removed.join(', ')})`:''}${opts.extras.length?` + extras: ${opts.extras.join(', ')}`:''}${noteText}. Subtotal $${t.subtotal} · Tax (${Math.round(TAX_RATE*100)}%) $${t.tax} · Total $${t.total}.`);
     }
   }
 
-  // Simple add
+  // Simple add fallback (no explicit modifiers)
   const m = low.match(/^(?:order|add|make|get)?\s*(\d+|one|two|three|four|five|six|seven|eight|nine|ten|a|an)?\s*(.*)$/);
   if (m && (m[1] || m[2])) {
-    const qty = m[1] ? (parseQty(m[1]) || 1) : 1;
+    const qtyWord = m[1];
     const nameText = (m[2] || '').trim();
+    const qty = qtyWord ? (parseQty(qtyWord) || 1) : 1;
     const item = findBestMenuMatch(nameText);
     if(item){
-      const line = addToCart(cart, item, Math.max(1, qty));
+      const iceNote = item.category === 'Drinks' ? extractIceNote(low) : '';
+      const opts = iceNote ? { notes: iceNote } : {};
+      const line = addToCart(cart, item, Math.max(1, qty), opts);
       try { req.session.lastAddedLineId = line?.lineId; } catch {}
       const t = cartTotals(cart);
-      suggestions.push('Checkout','What’s in my cart?');
-      return reply(`Added ${Math.max(1,qty)} × ${item.name}. Subtotal $${t.subtotal} · Tax (${Math.round(TAX_RATE*100)}%) $${t.tax} · Total $${t.total}.`);
+      const noteText = iceNote ? ` — note: ${iceNote}` : '';
+      suggestions.push('Checkout', 'What’s in my cart?');
+      return reply(`Added ${Math.max(1,qty)} × ${item.name}${noteText}. Subtotal $${t.subtotal} · Tax (${Math.round(TAX_RATE*100)}%) $${t.tax} · Total $${t.total}.`);
     }
   }
 
